@@ -784,7 +784,7 @@
 <script>
 // =================================================================== État, icônes, utilitaires
 const API = window.CRM_API || 'https://script.google.com/macros/s/AKfycbyi4wD91ajHJmD_goYeQZRiTgZgCQYApcerBk6cUuFYGVyEATy_SHLW0CKrnn9y20T1/exec'; // adresse de l'API Apps Script (remplie par build.py)
-const VERSION_APP = '2026.11.21-1858';
+const VERSION_APP = '2026.12.05-1240';
 const S = { d: null, page: 'clients', id: null, vue: 'tous', filtres: null, recherche: '', selection: new Set(), afficherFiltres: false,
   ongletFiche: 'infos', filtreActivite: 'Tout', tachesEquipe: false, tachesFaites: false, ongletEmails: 'recus', recusTraites: false, inscriptionsToutes: false, csv: null, brouillonSeq: null };
 
@@ -2153,6 +2153,7 @@ function oublierLocal(id, changes) {
   if (l) Object.keys(changes).forEach(k => { if (l[k] && l[k].v === changes[k]) delete l[k]; });
 }
 function reappliquerLocal(d) {
+  appliquerTraitesLocal(d);
   if (!S.local || !d || !d.clients) return;
   const maintenant = Date.now();
   Object.keys(S.local).forEach(id => {
@@ -3674,9 +3675,9 @@ function ongletRecus() {
       : '<div class="carte vide">' + ico('mail') + '<b>Boîte à jour</b>Chaque e-mail reçu sur ' + esc(S.d.compte) + ' apparaît ici, rattaché à sa fiche (créée automatiquement pour un nouvel expéditeur).</div>') +
     (traites.length ? '<div class="etiquette" style="margin:20px 0 10px">Traités</div><div class="carte">' + traites.map(ligne).join('') + '</div>' : '');
   $('#voirTraites').onchange = e => { S.recusTraites = e.target.checked; ongletRecus(); };
-  if ($('#toutTraite')) $('#toutTraite').onclick = e => occupe(e.currentTarget, marquerTraites(aTraiter.map(a => a.ID), true)).then(() => toast('Tous les e-mails sont traités'));
+  if ($('#toutTraite')) $('#toutTraite').onclick = () => marquerTraites(aTraiter.map(a => a.ID), true).then(() => toast('Tous les e-mails sont traités'));
   $$('#contenuEmails [data-fiche]').forEach(b => b.onclick = () => aller('fiche', b.dataset.fiche));
-  $$('#contenuEmails [data-traite]').forEach(b => b.onclick = () => occupe(b, marquerTraites([b.dataset.traite], !b.hasAttribute('data-non'))));
+  $$('#contenuEmails [data-traite]').forEach(b => b.onclick = () => marquerTraites([b.dataset.traite], !b.hasAttribute('data-non')));
   $$('#contenuEmails [data-repondre]').forEach(b => b.onclick = () => {
     const a = S.d.activites.find(x => x.ID === b.dataset.repondre);
     const c = client(a.ClientID);
@@ -3687,13 +3688,68 @@ function ongletRecus() {
   $$('#contenuEmails [data-rattacher]').forEach(b => b.onclick = () => fenetreRattacher(S.d.activites.find(x => x.ID === b.dataset.rattacher)));
 }
 
+/**
+ * « Traité » instantané : l'écran change tout de suite, le serveur suit en arrière-plan (file d'attente, réessais).
+ * Tant que le serveur n'a pas confirmé, une mise à jour reçue entre-temps ne fait pas réapparaître l'e-mail.
+ */
+const FILE_TRAITES = { oui: new Set(), non: new Set(), vol: null };
 function marquerTraites(ids, traite) {
+  ids = ids.filter(id => S.d.activites.some(a => a.ID === id));
   if (!ids.length) return Promise.resolve();
-  return appel('crmEmailsTraites', ids, traite).then(liste => {
-    liste.forEach(a => { const i = S.d.activites.findIndex(x => x.ID === a.ID); if (i >= 0) S.d.activites[i] = a; });
-    if (traite) S.d.taches.forEach(t => { if (!t.Faite && /^Répondre à/.test(t.Titre) && liste.some(a => a.ClientID === t.ClientID) && !emailsATraiter().some(a => a.ClientID === t.ClientID)) t.Faite = true; });
-    afficher();
+  S.localAct = S.localAct || {};
+  ids.forEach(id => {
+    S.localAct[id] = { v: traite ? '' : 'oui', fin: 0 };
+    (traite ? FILE_TRAITES.non : FILE_TRAITES.oui).delete(id);
+    (traite ? FILE_TRAITES.oui : FILE_TRAITES.non).add(id);
   });
+  appliquerTraitesLocal(S.d);
+  if (S.enAttente) appliquerTraitesLocal(S.enAttente);
+  const y = window.scrollY;
+  afficher();
+  window.scrollTo(0, y);
+  memoriser();
+  envoyerTraites_();
+  return Promise.resolve();
+}
+function envoyerTraites_(essai = 1) {
+  const f = FILE_TRAITES;
+  if (f.vol) return f.vol;
+  const traite = f.oui.size > 0, file = traite ? f.oui : f.non;
+  const lot = [...file];
+  if (!lot.length) return Promise.resolve();
+  file.clear();
+  const valeur = traite ? '' : 'oui';
+  const toujours = () => lot.filter(id => S.localAct && S.localAct[id] && S.localAct[id].v === valeur); // pas changé d'avis entre-temps
+  f.vol = rpc('crmEmailsTraites', [lot, traite]).then(() => {
+    toujours().forEach(id => { S.localAct[id].fin = Date.now() + LOCAL_DUREE; }); // confirmé : gardé encore un peu (mises à jour en retard)
+    f.vol = null;
+    return envoyerTraites_();
+  }, e => {
+    f.vol = null;
+    const encore = toujours();
+    if (essai < 4) { encore.forEach(id => file.add(id)); return new Promise(r => setTimeout(r, 2500 * essai)).then(() => envoyerTraites_(essai + 1)); }
+    toast('E-mails non enregistrés (' + (e.message || 'serveur indisponible') + ') : réessayez.', true);
+    encore.forEach(id => { delete S.localAct[id]; });
+    return charger();
+  });
+  return f.vol;
+}
+/** Reporte les « Traité » pas encore confirmés sur des données reçues du serveur (et ferme les tâches « Répondre à »). */
+function appliquerTraitesLocal(d) {
+  if (!S.localAct || !d || !d.activites) return;
+  const maintenant = Date.now(), parId = {}, clientsFaits = new Set();
+  d.activites.forEach(a => { if (S.localAct[a.ID]) parId[a.ID] = a; });
+  Object.keys(S.localAct).forEach(id => {
+    const l = S.localAct[id];
+    if (l.fin && l.fin < maintenant) { delete S.localAct[id]; return; }
+    const a = parId[id];
+    if (!a) return;
+    a['À traiter'] = l.v;
+    if (!l.v) clientsFaits.add(a.ClientID);
+  });
+  if (!clientsFaits.size || !d.taches) return;
+  const restants = new Set(d.activites.filter(a => a['À traiter'] === 'oui' && clientsFaits.has(a.ClientID)).map(a => a.ClientID));
+  d.taches.forEach(t => { if (!t.Faite && clientsFaits.has(t.ClientID) && !restants.has(t.ClientID) && /^Répondre à/.test(t.Titre)) t.Faite = true; });
 }
 
 /** Rattache un e-mail à la bonne fiche ; une fiche créée automatiquement pour cet e-mail est fusionnée dedans. */
