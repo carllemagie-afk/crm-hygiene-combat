@@ -203,6 +203,13 @@
   .vues button b { font-weight: 600; color: var(--pale); font-size: 12px; }
   .vues button.actif { background: var(--ardoise-700); border-color: var(--ardoise-700); color: #fff; }
   .vues button.actif b { color: var(--acier); }
+  .vues button.action-filtre { border: 1px dashed var(--ardoise-700); background: var(--acier-50); color: var(--ardoise-700); font-weight: 600; gap: 5px; }
+  .vues button.action-filtre svg { width: 14px; height: 14px; }
+  .vues button.action-filtre:hover { background: var(--ardoise-700); color: #fff; }
+  .note-fiche { padding: 0 18px 16px; }
+  .note-fiche .texte-act { white-space: pre-wrap; font-size: 14px; color: var(--texte); background: var(--acier-50); border-radius: 10px; padding: 10px 12px; overflow-wrap: anywhere; }
+  .note-fiche .texte-act.replie { max-height: 120px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); cursor: pointer; }
+  .note-fiche .meta { font-size: 12.5px; color: var(--pale); margin-top: 6px; }
   .tableau { overflow: hidden; }
   .ligne { display: grid; grid-template-columns: 22px minmax(0,1fr) auto; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--trait);
     cursor: pointer; transition: background var(--vite); animation: entree var(--doucement) both; animation-delay: calc(var(--n, 0) * 14ms); }
@@ -784,7 +791,7 @@
 <script>
 // =================================================================== État, icônes, utilitaires
 const API = window.CRM_API || 'https://script.google.com/macros/s/AKfycbyi4wD91ajHJmD_goYeQZRiTgZgCQYApcerBk6cUuFYGVyEATy_SHLW0CKrnn9y20T1/exec'; // adresse de l'API Apps Script (remplie par build.py)
-const VERSION_APP = '2026.12.05-1518';
+const VERSION_APP = '2026.12.05-2051';
 const S = { d: null, page: 'clients', id: null, vue: 'tous', filtres: null, recherche: '', selection: new Set(), afficherFiltres: false,
   ongletFiche: 'infos', filtreActivite: 'Tout', tachesEquipe: false, tachesFaites: false, ongletEmails: 'recus', recusTraites: false, inscriptionsToutes: false, csv: null, brouillonSeq: null };
 
@@ -2056,7 +2063,7 @@ function pageFiche() {
             '<button class="btn fantome mini" id="fusionAvec">' + ico('fusion') + 'Fusionner avec…</button><button class="btn fantome mini danger" id="suppr">' + ico('poubelle') + 'Supprimer</button></div>' +
         '</div></section>' +
       '<section class="col-centre' + (S.ongletFiche === 'activite' ? ' visible' : '') + '">' + carteActivite(c) + '</section>' +
-      '<section class="col-droite' + (S.ongletFiche === 'suivi' ? ' visible' : '') + '">' + carteComparatifs(c) + carteConso(c) + carteCommandes(c) + carteSequence(c, ins) + carteAVenir(c) + '</section>' +
+      '<section class="col-droite' + (S.ongletFiche === 'suivi' ? ' visible' : '') + '">' + carteComparatifs(c) + carteConso(c) + carteNote(c) + carteCommandes(c) + carteSequence(c, ins) + carteAVenir(c) + '</section>' +
     '</div></div>';
 
   $('#retour').onclick = e => { e.preventDefault(); aller('clients'); };
@@ -2128,6 +2135,8 @@ function pageFiche() {
   if (arret) arret.onclick = () => confirmer('Arrêter la séquence ?', 'Plus aucun e-mail ni tâche de « ' + esc(ins.Nom) + ' » ne sera créé pour ce client.', 'Arrêter')
     .then(ok => ok && occupe(arret, appel('crmArreterSequence', c.ID)).then(data => { S.d = data; pageFiche(); toast('Séquence arrêtée'); }));
   $$('[data-filtre-act]').forEach(b => b.onclick = () => { S.filtreActivite = b.dataset.filtreAct; pageFiche(); });
+  $$('[data-action-filtre]').forEach(b => b.onclick = () => actionFiltre(c, b.dataset.actionFiltre));
+  if ($('#noAjout')) $('#noAjout').onclick = () => fenetreNote(c);
   $$('.texte-act.replie').forEach(t => t.onclick = () => t.classList.remove('replie'));
   brancherTaches();
   majPastilleAppel();
@@ -2204,13 +2213,33 @@ const enregistrerChamp = (id, champ, valeur, element, rafraichir) => enregistrer
 /** E-mail reçu du client ('client'), envoyé par nous ('nous'), ou autre activité (''). */
 const sensEmail = a => a.Type !== 'E-mail' ? '' : a['Résultat'] === 'Réponse reçue' ? 'client' : /^(Envoyé|Séquence)/.test(a['Résultat'] || '') ? 'nous' : '';
 
+/** Filtre d'activité choisi → petit bouton pour agir tout de suite sur ce canal (les appels gardent leur bouton habituel). */
+const ACTION_FILTRE = { 'E-mail': 'Envoyer un e-mail', SMS: 'Envoyer un SMS', Note: 'Ajouter une note', Commande: 'Nouvelle commande', 'Tâche': 'Nouvelle tâche', RDV: 'Planifier un RDV', 'Séquence': 'Mettre en séquence' };
+function actionFiltre(c, f) {
+  ({ 'E-mail': () => fenetreEmail(c), SMS: () => fenetreSms(c), Note: () => fenetreNote(c), Commande: () => fenetreCommande(c),
+    'Tâche': () => fenetreTache({ ClientID: c.ID }), RDV: () => fenetreRdv(c), 'Séquence': () => fenetreSequence([c.ID]) }[f] || (() => {}))();
+}
+
+/** Carte « Note » (colonne de droite) : la dernière note du client, pour avoir le contexte d'un coup d'œil. Rien s'il n'y en a pas. */
+function carteNote(c) {
+  const n = S.d.activites.filter(a => a.ClientID === c.ID && a.Type === 'Note' && String(a.Texte || '').trim()).sort((a, b) => String(b.Date).localeCompare(String(a.Date)))[0];
+  const texte = n ? String(n.Texte).trim() : String(c.Notes || '').trim();
+  if (!texte) return '';
+  return '<div class="carte"><div class="carte-tete"><h2>Note</h2><span class="espace"></span>' +
+    (n && !String(n.ID).startsWith('tmp') ? '<button class="btn fantome icone mini-icone" data-modif-act="' + n.ID + '" aria-label="Modifier la note">' + ico('crayon') + '</button>' : '') +
+    '<button class="btn mini" id="noAjout">' + ico('plus') + 'Note</button></div>' +
+    '<div class="note-fiche"><div class="texte-act' + (texte.length > 280 ? ' replie' : '') + '">' + esc(texte) + '</div>' +
+    '<div class="meta">' + (n ? esc(relatif(n.Date)) + (n.Auteur ? ' · ' + esc(n.Auteur) : '') : 'Champ « Notes » de la fiche') + '</div></div></div>';
+}
+
 function carteActivite(c) {
-  const filtres = ['Tout', 'E-mail', 'SMS', 'Clic', 'Appel', 'Note', 'Commande', 'Tâche', 'RDV', 'Séquence'];
+  const filtres = ['Tout', 'E-mail', 'SMS', 'Appel', 'Note', 'Commande', 'Tâche', 'RDV', 'Séquence'];
   const histo = S.d.activites.filter(a => a.ClientID === c.ID && (S.filtreActivite === 'Tout' || a.Type === S.filtreActivite))
     .sort((a, b) => String(b.Date).localeCompare(String(a.Date)));
   return '<div class="carte"><div class="carte-tete"><h2>Activité</h2></div>' +
     '<div style="padding:12px 18px 0"><div class="vues" style="padding-bottom:4px">' + filtres.map(f => '<button data-filtre-act="' + f + '" class="' + (S.filtreActivite === f ? 'actif' : '') + '">' +
-      ({ Tout: 'Tout', 'E-mail': 'E-mails', SMS: 'SMS', Clic: 'Clics', Appel: 'Appels', Note: 'Notes', Commande: 'Commandes', 'Tâche': 'Tâches', RDV: 'Rendez-vous', 'Séquence': 'Séquences' }[f]) + '</button>').join('') + '</div></div>' +
+      ({ Tout: 'Tout', 'E-mail': 'E-mails', SMS: 'SMS', Appel: 'Appels', Note: 'Notes', Commande: 'Commandes', 'Tâche': 'Tâches', RDV: 'Rendez-vous', 'Séquence': 'Séquences' }[f]) + '</button>' +
+      (S.filtreActivite === f && ACTION_FILTRE[f] && !(f === 'Séquence' && inscriptionActive(c.ID)) ? '<button class="action-filtre" data-action-filtre="' + f + '">' + ico('plus') + ACTION_FILTRE[f] + '</button>' : '')).join('') + '</div></div>' +
     (histo.length ? '<ul class="chronologie">' + histo.map((a, n) => { const sens = sensEmail(a);
       return '<li class="' + (sens ? 'conv-' + sens : '') + '" style="--n:' + Math.min(n, 20) + '"><span class="bulle ' + esc(a.Type) + '">' + ico(TYPE_ICONE[a.Type] || 'note') + '</span><div>' +
       '<div class="titre-act">' + (sens === 'client' ? esc(c['Prénom'] || nomClient(c)) + ' <span>· a répondu</span>' : sens === 'nous' ? 'E-mail envoyé <span>· ' + esc(a['Résultat'] || '') + '</span>' : esc(a.Type) + (a['Résultat'] ? ' <span>· ' + esc(a['Résultat']) + '</span>' : '')) +
@@ -3412,7 +3441,13 @@ function pageTaches() {
     ['En retard', t => !t.Faite && date(t) && date(t) < aujourdhui],
     ["Aujourd'hui", t => date(t) && date(t) >= aujourdhui && date(t) < demain],
     ['Demain', t => date(t) && date(t) >= demain && date(t) < apres],
-    ['Plus tard', t => date(t) && date(t) >= apres],
+    // Les jours de la semaine qui vient, un par un (« Mardi 8 décembre »), puis tout le reste dans l'ordre chronologique.
+    ...[2, 3, 4, 5, 6].map(k => {
+      const de = new Date(aujourdhui.getFullYear(), aujourdhui.getMonth(), aujourdhui.getDate() + k), a = new Date(de.getFullYear(), de.getMonth(), de.getDate() + 1);
+      const nom = de.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+      return [nom.charAt(0).toUpperCase() + nom.slice(1), t => date(t) && date(t) >= de && date(t) < a];
+    }),
+    ['Dans plus d’une semaine', t => date(t) && date(t) >= new Date(aujourdhui.getFullYear(), aujourdhui.getMonth(), aujourdhui.getDate() + 7)],
     ['Sans date', t => !date(t)],
     ['Terminées', t => t.Faite],
   ];
