@@ -442,6 +442,10 @@
   .liste-modeles .ligne-mod { display: flex; align-items: center; gap: 12px; padding: 13px 18px; border-bottom: 1px solid var(--trait); cursor: pointer; transition: background var(--vite); }
   .liste-modeles .ligne-mod:hover { background: var(--acier-50); }
   .liste-modeles .ligne-mod:last-child { border-bottom: 0; }
+  .bascule-canal { margin-bottom: 16px; }
+  .bascule-canal button { display: inline-flex; align-items: center; gap: 6px; }
+  .bascule-canal button svg { width: 15px; height: 15px; }
+  .apercu-sms { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .signature { background: #fff; border: 1px solid var(--acier-100); border-radius: 10px; padding: 0 16px 14px; margin-top: 10px; overflow-x: auto; }
   .pied-fixe { position: sticky; bottom: 0; z-index: 5; display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; padding: 14px 0; background: linear-gradient(transparent, var(--fond) 30%); }
   @media (max-width: 959px) { .pied-fixe { bottom: 64px; } }
@@ -791,9 +795,9 @@
 <script>
 // =================================================================== État, icônes, utilitaires
 const API = window.CRM_API || 'https://script.google.com/macros/s/AKfycbyi4wD91ajHJmD_goYeQZRiTgZgCQYApcerBk6cUuFYGVyEATy_SHLW0CKrnn9y20T1/exec'; // adresse de l'API Apps Script (remplie par build.py)
-const VERSION_APP = '2026.12.05-2051';
+const VERSION_APP = '2026.12.05-2055';
 const S = { d: null, page: 'clients', id: null, vue: 'tous', filtres: null, recherche: '', selection: new Set(), afficherFiltres: false,
-  ongletFiche: 'infos', filtreActivite: 'Tout', tachesEquipe: false, tachesFaites: false, ongletEmails: 'recus', recusTraites: false, inscriptionsToutes: false, csv: null, brouillonSeq: null };
+  ongletFiche: 'infos', filtreActivite: 'Tout', tachesEquipe: false, tachesFaites: false, ongletEmails: 'recus', canalMessages: 'email', recusTraites: false, inscriptionsToutes: false, csv: null, brouillonSeq: null };
 
 const LOGO_QONTO = '<b class="logo-qonto" aria-hidden="true">Q</b>';
 const QONTO_WEB = 'https://app.qonto.com/';
@@ -2938,12 +2942,10 @@ function fenetreSms(c, appelEnCours) {
       '<label class="champ"><span>Modèle</span><select id="smModele">' + modeles.map(m => '<option value="' + esc(m.ID) + '"' + (m === choisi ? ' selected' : '') + '>' + esc(m.Nom) + '</option>').join('') + '</select></label>' +
       (tel && tel2 ? '<label class="champ"><span>Numéro</span><select id="smTel"><option value="' + esc(tel) + '">' + esc(telAffiche(c['Téléphone'])) + '</option><option value="' + esc(tel2) + '">' + esc(telAffiche(c['Téléphone 2'])) + '</option></select></label>' : '') +
       '<label class="champ"><span>Message</span><textarea id="smTexte" style="min-height:130px"></textarea></label>' +
-      '<p class="pale petit" style="margin:0">Messages s’ouvre avec le texte : vérifiez et envoyez. Modifiez les modèles dans E-mails › Modèles (catégorie « SMS »).</p>',
+      '<p class="pale petit" style="margin:0">Messages s’ouvre avec le texte : vérifiez et envoyez. Modifiez ces SMS dans E-mails › SMS.</p>',
       pied: '<span class="gauche pale petit" id="smCompte"></span><button class="btn" data-fermer>Annuler</button><button class="btn principal" id="smOk">' + ico('sms') + 'Ouvrir dans Messages</button>' });
     const remplir = () => { const m = modeles.find(x => x.ID === f.$('#smModele').value); f.$('#smTexte').value = rendre(m ? m.Corps : '', variables(c, owner)).replace(/[ \t]+,/g, ','); compte(); };
-    const GSM = /^[@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà^{}\\\[~\]|€]*$/;
-    const compte = () => { const t = f.$('#smTexte').value, n = t.length, uni = !GSM.test(t), un = uni ? 70 : 160, suite = uni ? 67 : 153;
-      f.$('#smCompte').textContent = n + ' caractères · ' + (n <= un ? 1 : Math.ceil(n / suite)) + ' SMS' + (uni ? ' (caractère spécial : SMS plus courts)' : ''); };
+    const compte = () => { f.$('#smCompte').textContent = compteSms(f.$('#smTexte').value); };
     f.$('#smModele').onchange = remplir;
     f.$('#smTexte').oninput = compte;
     remplir();
@@ -3678,11 +3680,64 @@ function brancherRdv() {
 }
 
 // =================================================================== E-mails : séquences, modèles, inscriptions
+/** Bascule en haut de la page « E-mails » : E-mails ou SMS (deux pages distinctes, même entrée de menu). */
+const basculeCanal = () => '<div class="segment bascule-canal">' + [['email', 'mail', 'E-mails'], ['sms', 'sms', 'SMS']].map(([k, i, n]) =>
+  '<button data-canal="' + k + '" class="' + (S.canalMessages === k ? 'actif' : '') + '">' + ico(i) + n + '</button>').join('') + '</div>';
+function brancherCanal() { $$('[data-canal]').forEach(b => b.onclick = () => { S.canalMessages = b.dataset.canal; pageEmails(); }); }
+
+/** Page SMS : les SMS tout prêts (modèles), modifiables comme les modèles d'e-mail. */
+function pageSms() {
+  $('#page').innerHTML = '<div class="page">' + basculeCanal() + '<div class="entete"><div><h1>SMS</h1><p>Vos SMS tout prêts. Ils sont proposés par le bouton SMS des fiches et après un appel.</p></div>' +
+    '<button class="btn principal" id="nouvSms">' + ico('plus') + 'Nouveau SMS</button></div><div id="contenuSms"></div></div>';
+  brancherCanal();
+  $('#nouvSms').onclick = () => fenetreModeleSms(null);
+  const dessiner = () => {
+    if (S.page !== 'emails' || S.canalMessages !== 'sms' || !$('#contenuSms')) return;
+    const liste = modelesSms();
+    $('#contenuSms').innerHTML = liste.length ? '<div class="carte liste-modeles">' + liste.map(m => '<div class="ligne-mod" data-modsms="' + m.ID + '"><span class="bulle SMS">' + ico('sms') + '</span>' +
+      '<div style="min-width:0;flex:1"><b>' + esc(m.Nom) + '</b><div class="doux petit apercu-sms">' + esc(m.Corps) + '</div></div>' + ico('crayon') + '</div>').join('') + '</div>'
+      : '<div class="carte vide">' + ico('sms') + '<b>Chargement des SMS…</b></div>';
+    $$('[data-modsms]').forEach(l => l.onclick = () => fenetreModeleSms(S.d.modeles.find(m => m.ID === l.dataset.modsms)));
+  };
+  dessiner();
+  assurerModelesSms().then(dessiner, dessiner); // les 2 SMS de base sont créés la première fois
+}
+
+/** Longueur d'un SMS : 160 caractères (70 avec un caractère spécial, qui fait passer le SMS en Unicode). */
+const GSM_SMS = /^[@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà^{}\\\[~\]|€]*$/;
+function compteSms(t) {
+  const n = t.length, uni = !GSM_SMS.test(t), un = uni ? 70 : 160, suite = uni ? 67 : 153;
+  return n + ' caractères · ' + (n <= un ? 1 : Math.ceil(n / suite)) + ' SMS' + (uni ? ' (caractère spécial : SMS plus courts)' : '');
+}
+
+function fenetreModeleSms(m) {
+  m = m || {};
+  const f = fenetre({ titre: m.ID ? 'Modifier le SMS' : 'Nouveau SMS', corps:
+    '<label class="champ"><span>Nom</span><input type="text" id="msNom" value="' + esc(m.Nom || '') + '" placeholder="Ex. : Pas joint, Rappel RDV…"></label>' +
+    '<label class="champ" style="margin-bottom:8px"><span>Texte</span><textarea id="msCorps" style="min-height:160px">' + esc(m.Corps || '') + '</textarea></label>' +
+    '<div class="variables">' + ['Prénom', 'Salle', 'Ville', 'Mon prénom', 'Lien RDV'].map(v => '<button type="button" data-var="' + v + '">{{' + v + '}}</button>').join('') + '</div>' +
+    '<p class="pale petit" style="margin-bottom:0">Évitez l’apostrophe courbe (’), le tiret long et « À » : le SMS serait coupé tous les 70 caractères.</p>',
+    pied: (m.ID ? '<button class="btn danger gauche" id="msSuppr">' + ico('poubelle') + 'Supprimer</button>' : '<span class="gauche"></span>') +
+      '<span class="pale petit" id="msCompte"></span><button class="btn" data-fermer>Annuler</button><button class="btn principal" id="msOk">Enregistrer</button>' });
+  brancherVariables(f.el);
+  const compte = () => { f.$('#msCompte').textContent = compteSms(f.$('#msCorps').value); };
+  f.$('#msCorps').addEventListener('input', compte);
+  compte();
+  f.$('#msOk').onclick = () => {
+    const x = { ID: m.ID, Nom: f.$('#msNom').value.trim(), 'Catégorie': CATEGORIE_SMS, Objet: '', Corps: f.$('#msCorps').value.trim() };
+    if (!x.Nom || !x.Corps) return toast('Indiquez un nom et un texte', true);
+    occupe(f.$('#msOk'), appel('crmEnregistrerModele', x)).then(r => { remplacer(S.d.modeles, r); f.fermer(); pageEmails(); toast('SMS enregistré'); });
+  };
+  if (f.$('#msSuppr')) f.$('#msSuppr').onclick = () => confirmer('Supprimer ce SMS ?', '« ' + esc(m.Nom) + ' » ne sera plus proposé.', 'Supprimer').then(ok => ok &&
+    (S.d.modeles = S.d.modeles.filter(x => x.ID !== m.ID), f.fermer(), pageEmails(), toast('SMS supprimé'), enFond(appel('crmSupprimerModele', m.ID))));
+}
+
 function pageEmails() {
+  if (S.canalMessages === 'sms') return pageSms();
   const d = S.d;
   const enCours = d.inscriptions.filter(i => i.Statut === 'En cours');
   const onglet = S.ongletEmails;
-  $('#page').innerHTML = '<div class="page"><div class="entete"><div><h1>E-mails</h1><p>' + (onglet === 'recus' ? 'E-mails reçus sur contact@, chacun rattaché à sa fiche.' : 'Séquences automatiques et modèles, envoyés depuis contact@.') + '</p></div>' +
+  $('#page').innerHTML = '<div class="page">' + basculeCanal() + '<div class="entete"><div><h1>E-mails</h1><p>' + (onglet === 'recus' ? 'E-mails reçus sur contact@, chacun rattaché à sa fiche.' : 'Séquences automatiques et modèles, envoyés depuis contact@.') + '</p></div>' +
     (onglet === 'sequences' ? '<button class="btn principal" id="nouvSeq">' + ico('plus') + 'Nouvelle séquence</button>' : onglet === 'modeles' ? '<button class="btn principal" id="nouvMod">' + ico('plus') + 'Nouveau modèle</button>' : '') + '</div>' +
     (onglet === 'recus' ? '' : '<div class="stats">' +
       '<div class="carte stat"><div class="etiquette">Envois automatiques</div><label class="interrupteur" style="margin-top:10px"><input type="checkbox" id="auto"' + (d.automatisation ? ' checked' : '') + '><i></i>' + (d.automatisation ? 'Activés' : 'En pause') + '</label></div>' +
@@ -3693,6 +3748,7 @@ function pageEmails() {
       '<button data-ong="' + k + '" class="' + (onglet === k ? 'actif' : '') + '">' + n + '</button>').join('') + '</div>' +
     '<div id="contenuEmails"></div></div>';
   $$('[data-ong]').forEach(b => b.onclick = () => { S.ongletEmails = b.dataset.ong; pageEmails(); });
+  brancherCanal();
   if ($('#auto')) $('#auto').onchange = e => appel('crmAutomatisation', e.target.checked).then(a => { d.automatisation = a; pageEmails(); toast(a ? 'Envois automatiques activés' : 'Envois automatiques en pause'); });
   if (onglet === 'recus') ongletRecus(); else if (onglet === 'sequences') ongletSequences(); else if (onglet === 'modeles') ongletModeles(); else ongletInscriptions();
 }
@@ -3878,7 +3934,7 @@ function ongletSequences() {
 
 function ongletModeles() {
   const d = S.d;
-  const cats = [...new Set(d.modeles.map(m => m['Catégorie'] || 'Divers'))];
+  const cats = [...new Set(d.modeles.map(m => m['Catégorie'] || 'Divers'))].filter(c => c !== CATEGORIE_SMS); // les SMS ont leur page (bascule SMS)
   $('#contenuEmails').innerHTML = cats.map(cat => '<div class="etiquette" style="margin:4px 0 10px">' + esc(cat) + '</div><div class="carte liste-modeles" style="margin-bottom:20px">' +
     d.modeles.filter(m => (m['Catégorie'] || 'Divers') === cat).map(m => '<div class="ligne-mod" data-mod="' + m.ID + '"><span class="bulle E-mail">' + ico('mail') + '</span><div style="min-width:0;flex:1"><b>' + esc(m.Nom) +
       '</b><div class="doux petit" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(m.Objet) + '</div></div>' + ico('crayon') + '</div>').join('') + '</div>').join('') ||
