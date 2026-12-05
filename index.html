@@ -203,9 +203,13 @@
   .vues button b { font-weight: 600; color: var(--pale); font-size: 12px; }
   .vues button.actif { background: var(--ardoise-700); border-color: var(--ardoise-700); color: #fff; }
   .vues button.actif b { color: var(--acier); }
-  .vues button.action-filtre { border: 1px dashed var(--ardoise-700); background: var(--acier-50); color: var(--ardoise-700); font-weight: 600; gap: 5px; }
-  .vues button.action-filtre svg { width: 14px; height: 14px; }
-  .vues button.action-filtre:hover { background: var(--ardoise-700); color: #fff; }
+  .vues.filtres-act { padding: 9px 0 4px; }
+  .vues button.avec-action { position: relative; overflow: visible; margin-right: 6px; }
+  .pastille-action { position: absolute; top: -8px; right: -8px; width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--ok); color: #fff; font-size: 15px; font-weight: 700; line-height: 1; box-shadow: 0 0 0 2px var(--surface), 0 2px 6px rgba(0,0,0,.18);
+    cursor: pointer; animation: pastillePop .22s cubic-bezier(.3, 1.6, .5, 1); }
+  .pastille-action:hover { transform: scale(1.15); }
+  @keyframes pastillePop { from { transform: scale(0); } to { transform: scale(1); } }
   .note-fiche { padding: 0 18px 16px; }
   .note-fiche .texte-act { white-space: pre-wrap; font-size: 14px; color: var(--texte); background: var(--acier-50); border-radius: 10px; padding: 10px 12px; overflow-wrap: anywhere; }
   .note-fiche .texte-act.replie { max-height: 120px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); cursor: pointer; }
@@ -795,7 +799,7 @@
 <script>
 // =================================================================== État, icônes, utilitaires
 const API = window.CRM_API || 'https://script.google.com/macros/s/AKfycbyi4wD91ajHJmD_goYeQZRiTgZgCQYApcerBk6cUuFYGVyEATy_SHLW0CKrnn9y20T1/exec'; // adresse de l'API Apps Script (remplie par build.py)
-const VERSION_APP = '2026.12.05-2055';
+const VERSION_APP = '2026.12.05-2056';
 const S = { d: null, page: 'clients', id: null, vue: 'tous', filtres: null, recherche: '', selection: new Set(), afficherFiltres: false,
   ongletFiche: 'infos', filtreActivite: 'Tout', tachesEquipe: false, tachesFaites: false, ongletEmails: 'recus', canalMessages: 'email', recusTraites: false, inscriptionsToutes: false, csv: null, brouillonSeq: null };
 
@@ -2139,7 +2143,7 @@ function pageFiche() {
   if (arret) arret.onclick = () => confirmer('Arrêter la séquence ?', 'Plus aucun e-mail ni tâche de « ' + esc(ins.Nom) + ' » ne sera créé pour ce client.', 'Arrêter')
     .then(ok => ok && occupe(arret, appel('crmArreterSequence', c.ID)).then(data => { S.d = data; pageFiche(); toast('Séquence arrêtée'); }));
   $$('[data-filtre-act]').forEach(b => b.onclick = () => { S.filtreActivite = b.dataset.filtreAct; pageFiche(); });
-  $$('[data-action-filtre]').forEach(b => b.onclick = () => actionFiltre(c, b.dataset.actionFiltre));
+  $$('[data-action-filtre]').forEach(b => b.onclick = e => { e.stopPropagation(); actionFiltre(c, b.dataset.actionFiltre); }); // la pastille + ne rechange pas le filtre
   if ($('#noAjout')) $('#noAjout').onclick = () => fenetreNote(c);
   $$('.texte-act.replie').forEach(t => t.onclick = () => t.classList.remove('replie'));
   brancherTaches();
@@ -2241,9 +2245,10 @@ function carteActivite(c) {
   const histo = S.d.activites.filter(a => a.ClientID === c.ID && (S.filtreActivite === 'Tout' || a.Type === S.filtreActivite))
     .sort((a, b) => String(b.Date).localeCompare(String(a.Date)));
   return '<div class="carte"><div class="carte-tete"><h2>Activité</h2></div>' +
-    '<div style="padding:12px 18px 0"><div class="vues" style="padding-bottom:4px">' + filtres.map(f => '<button data-filtre-act="' + f + '" class="' + (S.filtreActivite === f ? 'actif' : '') + '">' +
-      ({ Tout: 'Tout', 'E-mail': 'E-mails', SMS: 'SMS', Appel: 'Appels', Note: 'Notes', Commande: 'Commandes', 'Tâche': 'Tâches', RDV: 'Rendez-vous', 'Séquence': 'Séquences' }[f]) + '</button>' +
-      (S.filtreActivite === f && ACTION_FILTRE[f] && !(f === 'Séquence' && inscriptionActive(c.ID)) ? '<button class="action-filtre" data-action-filtre="' + f + '">' + ico('plus') + ACTION_FILTRE[f] + '</button>' : '')).join('') + '</div></div>' +
+    '<div style="padding:12px 18px 0"><div class="vues filtres-act">' + filtres.map(f => { const action = S.filtreActivite === f && ACTION_FILTRE[f] && !(f === 'Séquence' && inscriptionActive(c.ID));
+      return '<button data-filtre-act="' + f + '" class="' + (S.filtreActivite === f ? 'actif' : '') + (action ? ' avec-action' : '') + '">' +
+      ({ Tout: 'Tout', 'E-mail': 'E-mails', SMS: 'SMS', Appel: 'Appels', Note: 'Notes', Commande: 'Commandes', 'Tâche': 'Tâches', RDV: 'Rendez-vous', 'Séquence': 'Séquences' }[f]) +
+      (action ? '<span class="pastille-action" data-action-filtre="' + f + '" role="button" title="' + ACTION_FILTRE[f] + '" aria-label="' + ACTION_FILTRE[f] + '">+</span>' : '') + '</button>'; }).join('') + '</div></div>' +
     (histo.length ? '<ul class="chronologie">' + histo.map((a, n) => { const sens = sensEmail(a);
       return '<li class="' + (sens ? 'conv-' + sens : '') + '" style="--n:' + Math.min(n, 20) + '"><span class="bulle ' + esc(a.Type) + '">' + ico(TYPE_ICONE[a.Type] || 'note') + '</span><div>' +
       '<div class="titre-act">' + (sens === 'client' ? esc(c['Prénom'] || nomClient(c)) + ' <span>· a répondu</span>' : sens === 'nous' ? 'E-mail envoyé <span>· ' + esc(a['Résultat'] || '') + '</span>' : esc(a.Type) + (a['Résultat'] ? ' <span>· ' + esc(a['Résultat']) + '</span>' : '')) +
