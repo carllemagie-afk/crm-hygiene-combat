@@ -784,7 +784,7 @@
 <script>
 // =================================================================== État, icônes, utilitaires
 const API = window.CRM_API || 'https://script.google.com/macros/s/AKfycbyi4wD91ajHJmD_goYeQZRiTgZgCQYApcerBk6cUuFYGVyEATy_SHLW0CKrnn9y20T1/exec'; // adresse de l'API Apps Script (remplie par build.py)
-const VERSION_APP = '2026.12.05-1240';
+const VERSION_APP = '2026.12.05-1518';
 const S = { d: null, page: 'clients', id: null, vue: 'tous', filtres: null, recherche: '', selection: new Set(), afficherFiltres: false,
   ongletFiche: 'infos', filtreActivite: 'Tout', tachesEquipe: false, tachesFaites: false, ongletEmails: 'recus', recusTraites: false, inscriptionsToutes: false, csv: null, brouillonSeq: null };
 
@@ -2412,16 +2412,35 @@ function carteComparatifs(c) {
 function brancherComparatifs(c) {
   $('#cpOuvrir').onclick = () => ouvrirComparateur(c);
   $('#caOuvrir').onclick = () => ouvrirCalculateur(c);
-  $$('[data-cp-voir]').forEach(b => b.onclick = () => occupe(b, appel('crmLireComparatif', b.dataset.cpVoir)).then(r => {
-    const octets = Uint8Array.from(atob(r.base64), x => x.charCodeAt(0));
-    voirPdf(URL.createObjectURL(new Blob([octets], { type: 'application/pdf' })), r.nom); // affiché dans le CRM, pas téléchargé
-  }));
+  // Ouverture instantanée : la visionneuse s'ouvre tout de suite ; le PDF vient de l'appareil s'il a déjà été lu (ou préchargé).
+  $$('[data-cp-voir]').forEach(b => b.onclick = () => {
+    const x = (S.d.comparatifs || []).find(y => y.ID === b.dataset.cpVoir);
+    voirPdf(chargerPdf(b.dataset.cpVoir).then(r => URL.createObjectURL(new Blob([Uint8Array.from(atob(r.base64), ch => ch.charCodeAt(0))], { type: 'application/pdf' }))),
+      (x && x.Fichier) || 'comparatif.pdf');
+  });
+  // Préchargement discret des PDF de la fiche (et de la visionneuse) : le clic sur « Ouvrir » n'attend plus le serveur.
+  const ids = $$('[data-cp-voir]').map(b => b.dataset.cpVoir);
+  if (ids.length) setTimeout(() => {
+    if (S.page !== 'fiche' || S.id !== c.ID) return;
+    import('./comparateur/pdf.mjs').catch(() => {});
+    ids.slice(0, 6).reduce((p, id) => p.then(() => chargerPdf(id).catch(() => {})), Promise.resolve());
+  }, 400);
   $$('[data-cp-suppr]').forEach(b => b.onclick = () => confirmer('Supprimer ce PDF ?', 'Le PDF sera retiré de la fiche. Les e-mails déjà envoyés ne changent pas.', 'Supprimer').then(ok => ok &&
     (S.d.comparatifs = S.d.comparatifs.filter(x => x.ID !== b.dataset.cpSuppr), pageFiche(), toast('PDF supprimé'), enFond(appel('crmSupprimerComparatif', b.dataset.cpSuppr)))));
 }
 
+/** PDF d'un comparatif : gardé sur l'appareil (un PDF enregistré ne change jamais), lu au serveur une seule fois. */
+const PDFS = {};
+function chargerPdf(id) {
+  return PDFS[id] || (PDFS[id] = memoire.lire('pdf_' + id)
+    .then(v => v && v.base64 ? v : rpc('crmLireComparatif', [id]).then(r => { memoire.ecrire('pdf_' + id, r); return r; }))
+    .catch(e => { delete PDFS[id]; throw e; }));
+}
+
 /** Visionneuse : le PDF s'affiche dans le CRM (pdf.js de l'outil comparaison), sans téléchargement ; « Télécharger » reste possible. */
-async function voirPdf(url, nom) {
+async function voirPdf(url, nom) { // url : adresse du PDF, ou promesse de cette adresse (la visionneuse s'ouvre sans attendre)
+  const attente = typeof url === 'string' ? null : url;
+  if (attente) url = '#';
   const v = document.createElement('div');
   v.style.cssText = 'position:fixed;inset:0;z-index:200;background:rgba(15,20,24,.88);display:flex;flex-direction:column';
   v.innerHTML = '<div style="display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;background:var(--ardoise-800);color:#fff;font-weight:600"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(nom || 'PDF') + '</span>' +
@@ -2434,6 +2453,11 @@ async function voirPdf(url, nom) {
   v.querySelector('button').onclick = fermer;
   const zone = v.lastElementChild;
   try {
+    if (attente) {
+      try { url = await attente; } catch (e) { zone.textContent = 'Le PDF n’a pas pu être chargé : ' + (e.message || 'réessayez.'); return; }
+      if (!v.isConnected) { URL.revokeObjectURL(url); return; }
+      v.querySelector('a[download]').href = url;
+    }
     const pdfjs = await import('./comparateur/pdf.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = './comparateur/pdf.worker.mjs';
     const pdf = await pdfjs.getDocument({ data: new Uint8Array(await (await fetch(url)).arrayBuffer()), isEvalSupported: false }).promise;
